@@ -15,6 +15,7 @@ import {
   Boxes,
   Building2,
   Users,
+  Tag,
 } from "lucide-react";
 import { Logo } from "@/components/store/logo";
 import { ThemeToggle } from "@/components/theme-toggle";
@@ -24,6 +25,7 @@ const NAV = [
   { icon: LayoutDashboard, label: "Visão geral", href: "/admin" },
   { icon: ShoppingCart, label: "Pedidos", href: "/admin/pedidos" },
   { icon: Package, label: "Produtos", href: "/admin/produtos" },
+  { icon: Tag, label: "Preços", href: "/admin/precos" },
   { icon: Boxes, label: "Estoque", href: "/admin/estoque" },
   { icon: Users, label: "Clientes", href: "/admin/clientes" },
   { icon: Building2, label: "Fornecedores", href: "/admin/fornecedores" },

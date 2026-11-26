@@ -67,6 +67,22 @@ export async function PATCH(
   if (Object.keys(data).length === 0) {
     return NextResponse.json({ error: "Nada para atualizar." }, { status: 400 });
   }
+  if (data.priceCents !== undefined && !(Number.isFinite(data.priceCents) && (data.priceCents as number) >= 0)) {
+    return NextResponse.json({ error: "Preço inválido." }, { status: 400 });
+  }
+
+  // Produto sem preço não pode ficar à venda.
+  if (data.active === true || data.priceCents !== undefined) {
+    const current = await prisma.product.findUnique({ where: { id }, select: { priceCents: true } });
+    if (!current) return NextResponse.json({ error: "Produto não encontrado." }, { status: 404 });
+    const finalPrice = (data.priceCents as number | undefined) ?? current.priceCents;
+    if (finalPrice <= 0) {
+      if (data.active === true) {
+        return NextResponse.json({ error: "Defina um preço antes de ativar o produto." }, { status: 400 });
+      }
+      data.active = false;
+    }
+  }
 
   await prisma.product.update({ where: { id }, data });
   return NextResponse.json({ ok: true });

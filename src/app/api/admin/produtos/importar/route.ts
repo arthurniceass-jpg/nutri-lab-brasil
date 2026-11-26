@@ -6,8 +6,10 @@ import {
   IMPORT_COST_CENTS,
   IMPORT_STOCK,
 } from "@/server/data/catalogo-relampago";
+import { CATALOGO_NOVIDADES, type NovidadeItem } from "@/server/data/catalogo-novidades";
 
-// Importa o Catálogo Relâmpago (pré-venda). Só o proprietário.
+// Importa o Catálogo Relâmpago (pré-venda) e as novidades enviadas depois. Só o proprietário.
+// Produto sem preço (novidades) entra OCULTO; ganha vitrine quando o dono define o preço em /admin/precos.
 // Idempotente: produto que já existe (mesmo slug) só tem texto (descrição e modo de uso)
 // e foto atualizados — custo, estoque e preço que você editou no painel NUNCA são tocados.
 export async function POST() {
@@ -19,7 +21,9 @@ export async function POST() {
   let created = 0;
   let updated = 0;
 
-  for (const item of CATALOGO_RELAMPAGO) {
+  const items: NovidadeItem[] = [...CATALOGO_RELAMPAGO, ...CATALOGO_NOVIDADES];
+  for (const item of items) {
+    const gallery = item.gallery ?? [];
     const exists = await prisma.product.findUnique({ where: { slug: item.slug } });
     if (exists) {
       await prisma.product.update({
@@ -28,6 +32,7 @@ export async function POST() {
           description: item.description,
           usage: item.usage,
           image: `/products/${item.slug}.webp`,
+          ...(gallery.length ? { images: gallery } : {}),
           weight: item.weight,
           flavor: item.flavor,
           name: item.name,
@@ -47,15 +52,15 @@ export async function POST() {
         stock: IMPORT_STOCK,
         category: item.category,
         image: `/products/${item.slug}.webp`,
-        images: [],
+        images: gallery,
         weight: item.weight,
         flavor: item.flavor,
         featured: false,
-        active: true,
+        active: item.priceCents > 0,
       },
     });
     created += 1;
   }
 
-  return NextResponse.json({ ok: true, created, updated, total: CATALOGO_RELAMPAGO.length });
+  return NextResponse.json({ ok: true, created, updated, total: items.length });
 }
