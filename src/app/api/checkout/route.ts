@@ -4,6 +4,13 @@ import { getCustomerSession } from "@/server/auth/customer";
 import { validateCoupon } from "@/server/services/coupons";
 import { getSettings, resolveMpToken } from "@/server/services/settings";
 import { quoteShipping } from "@/server/services/shipping";
+import {
+  CHECKOUT_COOKIE,
+  CHECKOUT_TICKET_MAX_AGE,
+  createCheckoutTicket,
+} from "@/server/services/checkout-ticket";
+import { cookies } from "next/headers";
+import { randomBytes } from "node:crypto";
 
 type Incoming = {
   items: { id: string; quantity: number }[];
@@ -23,7 +30,15 @@ export async function POST(req: Request) {
     where: { id: { in: ids }, active: true },
   });
 
-  const lineItems = body.items
+  // Soma itens repetidos do mesmo produto antes de limitar ao estoque
+  // (senão [{id:X,qtd:estoque},{id:X,qtd:estoque}] vende o dobro do estoque)
+  const merged = new Map<string, number>();
+  for (const item of body.items) {
+    const q = Math.max(1, Math.floor(Number(item.quantity)) || 1);
+    merged.set(item.id, (merged.get(item.id) ?? 0) + q);
+  }
+
+  const lineItems = [...merged].map(([id, quantity]) => ({ id, quantity }))
     .map((item) => {
       const product = products.find((p) => p.id === item.id);
       // Ignora produtos inexistentes ou sem estoque (evita vender esgotado)
@@ -74,7 +89,8 @@ export async function POST(req: Request) {
   const totalCents =
     Math.max(0, subtotalCents - discountCents) + shippingCents;
 
-  const reference = `NL-${Date.now().toString(36).toUpperCase()}`;
+  // Parte aleatória: a referência não pode ser adivinhada a partir do horário
+  const reference = `NL-${Date.now().toString(36).toUpperCase()}${randomBytes(3).toString("hex").toUpperCase()}`;
 
   // Associa ao cliente logado, se houver
   const session = await getCustomerSession();
@@ -126,6 +142,14 @@ export async function POST(req: Request) {
         })),
       },
     },
+  });
+
+  (await cookies()).set(CHECKOUT_COOKIE, await createCheckoutTicket(reference), {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/",
+    maxAge: CHECKOUT_TICKET_MAX_AGE,
   });
 
   const baseUrl =

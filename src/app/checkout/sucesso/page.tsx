@@ -4,7 +4,8 @@ import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/store/logo";
 import { ClearCart } from "@/components/store/clear-cart";
 import { prisma } from "@/server/db/prisma";
-import { getSettings } from "@/server/services/settings";
+import { getSettings, resolveMpToken } from "@/server/services/settings";
+import { ownsCheckout } from "@/server/services/checkout-ticket";
 import { sendEmail, buildOrderConfirmedEmail } from "@/server/services/email";
 
 export const dynamic = "force-dynamic";
@@ -16,18 +17,27 @@ export default async function SucessoPage({
 }) {
   const { ref, sim } = await searchParams;
 
-  // Fluxo de simulação (dev, sem Mercado Pago): confirma o pedido.
-  if (ref && sim === "1") {
+  // Fluxo de simulação (modo demonstração): confirma o pedido. Só vale quando o
+  // Mercado Pago NÃO está configurado e para quem criou o pedido neste navegador;
+  // com o Mercado Pago ligado, pedido só vira PAGO pelo webhook.
+  const settings = ref && sim === "1" ? await getSettings() : null;
+  const canSimulate =
+    !!settings && !resolveMpToken(settings) && (await ownsCheckout(ref!));
+  if (ref && canSimulate) {
     const order = await prisma.order.findUnique({
       where: { reference: ref },
       include: { items: true },
     });
+    let didPay = false;
     if (order && order.status !== "PAGO") {
       await prisma.$transaction(async (tx) => {
-        await tx.order.update({
-          where: { id: order.id },
+        // Atômico: só quem muda de "não pago" para PAGO baixa o estoque
+        const res = await tx.order.updateMany({
+          where: { id: order.id, status: { not: "PAGO" } },
           data: { status: "PAGO" },
         });
+        if (res.count !== 1) return;
+        didPay = true;
         for (const item of order.items) {
           await tx.product.update({
             where: { id: item.productId },
@@ -42,15 +52,16 @@ export default async function SucessoPage({
           });
         }
       });
+    }
 
-      // Email de confirmação de compra
+    // Email de confirmação de compra (uma vez só, para quem efetivou)
+    if (order && didPay) {
       try {
-        const settings = await getSettings();
         await sendEmail({
           to: order.customerEmail,
           subject: `Pagamento confirmado - pedido ${order.reference}`,
           html: buildOrderConfirmedEmail({
-            storeName: settings.storeName,
+            storeName: settings!.storeName,
             customerName: order.customerName,
             reference: order.reference,
             totalCents: order.totalCents,

@@ -5,6 +5,8 @@ import { Logo } from "@/components/store/logo";
 import { PaymentMethods } from "@/components/store/payment-methods";
 import { prisma } from "@/server/db/prisma";
 import { getSettings } from "@/server/services/settings";
+import { ownsCheckout } from "@/server/services/checkout-ticket";
+import { getCustomerSession } from "@/server/auth/customer";
 import { formatBRL } from "@/shared/format";
 
 export const dynamic = "force-dynamic";
@@ -25,6 +27,11 @@ export default async function PagamentoPage({
     getSettings(),
   ]);
   if (!order) redirect("/");
+  // Pedido alheio: só quem criou o checkout (cookie) ou o cliente dono vê
+  if (!(await ownsCheckout(ref))) {
+    const session = await getCustomerSession();
+    if (!session || session.id !== order.customerId) redirect("/");
+  }
   // Se já foi pago, vai direto para a confirmação
   if (order.status === "PAGO") redirect(`/checkout/sucesso?ref=${ref}`);
 
