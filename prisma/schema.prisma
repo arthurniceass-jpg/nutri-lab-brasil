@@ -191,3 +191,13 @@ model OrderItem {
   @@index([orderId])
   @@index([productId])
 }
+
+// Tentativas de login/recuperação de senha (limite de 3 erros -> bloqueio de 15 min).
+// Chave: "<escopo>:<email>:<ip>". A tabela também é criada sob demanda em
+// src/server/services/login-limit.ts (CREATE TABLE IF NOT EXISTS).
+model LoginAttempt {
+  key         String    @id
+  failures    Int       @default(0)
+  lockedUntil DateTime?
+  updatedAt   DateTime  @updatedAt
+}

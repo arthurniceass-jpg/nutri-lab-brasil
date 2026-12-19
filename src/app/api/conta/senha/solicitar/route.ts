@@ -4,6 +4,7 @@ import { prisma } from "@/server/db/prisma";
 import { isValidEmail } from "@/server/auth/customer";
 import { getSettings } from "@/server/services/settings";
 import { sendEmail } from "@/server/services/email";
+import { attemptKey, lockedMinutes, registerFailure } from "@/server/services/login-limit";
 
 export async function POST(req: Request) {
   const { email } = await req.json().catch(() => ({}));
@@ -12,6 +13,12 @@ export async function POST(req: Request) {
   // Resposta generica para não revelar se o email existe
   const generic = NextResponse.json({ ok: true });
   if (!isValidEmail(normalized)) return generic;
+
+  // Até 3 pedidos a cada 15 minutos por email/IP. Passou disso, responde igual
+  // (não revela nada) mas não envia mais emails.
+  const key = attemptKey("reset", normalized, req);
+  if (await lockedMinutes(key)) return generic;
+  await registerFailure(key);
 
   const customer = await prisma.customer.findUnique({
     where: { email: normalized },
