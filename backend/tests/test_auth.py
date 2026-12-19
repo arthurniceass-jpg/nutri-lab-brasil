@@ -27,19 +27,20 @@ def test_owner_wrong_password_is_generic_401(client):
 
 
 def test_owner_bruteforce_is_blocked_with_retry_after(client):
-    for _ in range(5):
+    for _ in range(2):
         assert client.post("/api/auth", json={**OWNER, "password": "chute"}).status_code == 401
-    r = client.post("/api/auth", json={**OWNER, "password": "chute"})
+    r = client.post("/api/auth", json={**OWNER, "password": "chute"})  # o 3º erro já bloqueia
     assert r.status_code == 429 and int(r.headers["retry-after"]) > 0
+    assert r.json() == {"error": "Muitas tentativas. Por segurança, tente de novo em 15 minutos."}
     # bloqueado também com a senha CERTA: força bruta não pode "acertar de sorte" durante o bloqueio
     assert client.post("/api/auth", json=OWNER).status_code == 429
 
 
 def test_owner_success_resets_failure_counter(client):
-    for _ in range(4):
+    for _ in range(2):
         client.post("/api/auth", json={**OWNER, "password": "chute"})
     assert client.post("/api/auth", json=OWNER).status_code == 200
-    for _ in range(4):  # contador zerou: mais 4 falhas ainda não bloqueiam
+    for _ in range(2):  # contador zerou: mais 2 falhas ainda não bloqueiam
         assert client.post("/api/auth", json={**OWNER, "password": "chute"}).status_code == 401
 
 
@@ -108,8 +109,9 @@ def test_customer_login_does_not_reveal_whether_email_exists(client):
 def test_customer_login_bruteforce_blocked(client):
     client.post("/api/conta/registrar", json=CADASTRO)
     client.post("/api/conta/logout")
-    for _ in range(8):
+    for _ in range(2):
         assert client.post("/api/conta/login", json={"email": "ana@exemplo.com", "password": "chute1234"}).status_code == 401
+    assert client.post("/api/conta/login", json={"email": "ana@exemplo.com", "password": "chute1234"}).status_code == 429
     r = client.post("/api/conta/login", json={"email": "ana@exemplo.com", "password": "Treino!Forte42"})
     assert r.status_code == 429
 
@@ -129,7 +131,7 @@ def test_api_security_headers_present(client):
 # ---------- força bruta com IP falsificado ----------
 def test_spoofed_forwarded_header_does_not_dodge_the_limit(client):
     """Sem TRUST_PROXY, o cabeçalho X-Forwarded-For é ignorado: trocar de 'IP' não reinicia o limite."""
-    for i in range(5):
+    for i in range(2):
         r = client.post("/api/auth", json={**OWNER, "password": "chute"}, headers={"x-forwarded-for": f"9.9.9.{i}"})
         assert r.status_code == 401
     r = client.post("/api/auth", json={**OWNER, "password": "chute"}, headers={"x-forwarded-for": "1.1.1.1"})

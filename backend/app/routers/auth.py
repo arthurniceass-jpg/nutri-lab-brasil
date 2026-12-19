@@ -66,6 +66,7 @@ def owner_login(request: Request, response: Response, body: dict = Depends(json_
         for window, key in ((rl.owner_fail_by_ip_email, k_pair), (rl.owner_fail_by_ip, ip), (rl.owner_fail_by_account, acct)):
             window.add(db, key)
         log.warning("login do dono FALHOU ip=%s", ip)  # nunca registrar a senha
+        _guard(rl.owner_fail_by_ip_email.blocked(db, k_pair))  # o 3º erro já bloqueia
         raise ApiError(401, "Credenciais invalidas.")
 
     rl.owner_fail_by_ip_email.clear(db, k_pair)
@@ -95,6 +96,7 @@ def customer_login(request: Request, response: Response, body: dict = Depends(js
     if not verify_password(password, customer.passwordHash if customer else None):
         for window, key in ((rl.customer_fail_by_ip_email, k_pair), (rl.customer_fail_by_ip, ip), (rl.customer_fail_by_account, email)):
             window.add(db, key)
+        _guard(rl.customer_fail_by_ip_email.blocked(db, k_pair))  # o 3º erro já bloqueia
         raise ApiError(401, "Email ou senha incorretos.")
 
     rl.customer_fail_by_ip_email.clear(db, k_pair)

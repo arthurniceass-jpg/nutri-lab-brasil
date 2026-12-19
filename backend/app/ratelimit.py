@@ -66,9 +66,10 @@ def client_ip(request: Request) -> str:
 
 
 def too_many(retry_after: int) -> HTTPException:
+    minutes = max(1, -(-retry_after // 60))  # arredonda para cima
     return HTTPException(
         status_code=429,
-        detail="Muitas tentativas. Aguarde alguns minutos e tente de novo.",
+        detail=f"Muitas tentativas. Por segurança, tente de novo em {minutes} minuto{'s' if minutes > 1 else ''}.",
         headers={"Retry-After": str(retry_after)},
     )
 
@@ -78,12 +79,13 @@ def first_block(db: Session, *checks: tuple[SlidingWindow, str]) -> int:
     return max((w.blocked(db, k) for w, k in checks), default=0)
 
 
+# Falhas de login: 3 erros seguidos (mesmo IP + e-mail) bloqueiam por 15 minutos.
 # Falhas de login do dono: poucas, porque só existe um dono.
-owner_fail_by_ip_email = SlidingWindow("owner_pair", limit=5, window_seconds=15 * 60)
+owner_fail_by_ip_email = SlidingWindow("owner_pair", limit=3, window_seconds=15 * 60)
 owner_fail_by_ip = SlidingWindow("owner_ip", limit=15, window_seconds=15 * 60)
 owner_fail_by_account = SlidingWindow("owner_acc", limit=20, window_seconds=60 * 60)
 # Falhas de login de clientes.
-customer_fail_by_ip_email = SlidingWindow("cust_pair", limit=8, window_seconds=15 * 60)
+customer_fail_by_ip_email = SlidingWindow("cust_pair", limit=3, window_seconds=15 * 60)
 customer_fail_by_ip = SlidingWindow("cust_ip", limit=30, window_seconds=15 * 60)
 customer_fail_by_account = SlidingWindow("cust_acc", limit=30, window_seconds=60 * 60)
 # Quantidade de requisições (todas) em rotas que criam coisas.
