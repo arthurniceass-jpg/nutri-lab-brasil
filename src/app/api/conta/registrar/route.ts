@@ -72,6 +72,13 @@ export async function POST(req: Request) {
       { status: 409 },
     );
   }
+  // Uma conta por CPF
+  if (await prisma.customer.findFirst({ where: { cpf: cpfDigits }, select: { id: true } })) {
+    return NextResponse.json(
+      { error: "Já existe uma conta com este CPF." },
+      { status: 409 },
+    );
+  }
 
   const customer = await prisma.customer.create({
     data: {

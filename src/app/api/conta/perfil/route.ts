@@ -22,6 +22,19 @@ export async function PATCH(req: Request) {
     if (digits && !isValidCPF(digits)) {
       return NextResponse.json({ error: "CPF inválido." }, { status: 400 });
     }
+    // Uma conta por CPF: não pode trocar para o CPF de outra conta
+    if (
+      digits &&
+      (await prisma.customer.findFirst({
+        where: { cpf: digits, id: { not: session.id } },
+        select: { id: true },
+      }))
+    ) {
+      return NextResponse.json(
+        { error: "Este CPF já está cadastrado em outra conta." },
+        { status: 409 },
+      );
+    }
     data.cpf = digits || null;
   }
   if (b.cep !== undefined) data.cep = String(b.cep).replace(/\D/g, "") || null;
