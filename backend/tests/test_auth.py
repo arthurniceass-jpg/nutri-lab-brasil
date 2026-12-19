@@ -92,6 +92,14 @@ def test_duplicate_email_is_409(client):
     assert client.post("/api/conta/registrar", json=CADASTRO).status_code == 409
 
 
+def test_one_account_per_cpf(client):
+    assert client.post("/api/conta/registrar", json=CADASTRO).status_code == 200
+    client.post("/api/conta/logout")
+    # mesmo CPF (com ou sem pontuação) em outro email: recusado
+    r = client.post("/api/conta/registrar", json={**CADASTRO, "email": "outra@exemplo.com", "cpf": "52998224725"})
+    assert r.status_code == 409 and r.json() == {"error": "Já existe uma conta com este CPF."}
+
+
 def test_register_is_rate_limited(client):
     codes = [client.post("/api/conta/registrar", json={**CADASTRO, "cpf": "000"}).status_code for _ in range(8)]
     assert codes[:6] == [400] * 6 and codes[6:] == [429, 429]

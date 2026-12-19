@@ -10,6 +10,8 @@ import re
 
 from fastapi import APIRouter, Depends, Request, Response
 from sqlalchemy import select
+from sqlalchemy import text as sql_text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import ratelimit as rl
@@ -132,18 +134,34 @@ def customer_register(request: Request, response: Response, b: dict = Depends(js
     if not number:
         raise ApiError(400, "Informe o número.")
 
+    password_hash = hash_password(password)  # antes da trava: o bcrypt é lento
+
+    # Cadastros simultâneos com o mesmo CPF/email (clique duplo, robô) esperam a vez: a trava vale
+    # até o fim da transação, então a checagem abaixo e o INSERT ficam atômicos. Sempre na mesma
+    # ordem (CPF, depois email) para não haver deadlock.
+    if db.get_bind().dialect.name == "postgresql":
+        for key in (f"cpf:{cpf}", f"email:{email}"):
+            db.execute(sql_text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
+
     if db.scalar(select(Customer.id).where(Customer.email == email)):
         raise ApiError(409, "Já existe uma conta com este email.")
+    # Uma conta por CPF
+    if db.scalar(select(Customer.id).where(Customer.cpf == cpf)):
+        raise ApiError(409, "Já existe uma conta com este CPF.")
 
     now = utcnow()
     customer = Customer(
-        id=new_id(), name=name, email=email, passwordHash=hash_password(password), cpf=cpf, cep=cep[:8],
+        id=new_id(), name=name, email=email, passwordHash=password_hash, cpf=cpf, cep=cep[:8],
         address=address, number=number, complement=text(b.get("complement"), 80) or None,
         neighborhood=text(b.get("neighborhood"), 80) or None, city=text(b.get("city"), 80) or None,
         state=text(b.get("state"), 2).upper() or None, createdAt=now, updatedAt=now,
     )
     db.add(customer)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # email único no banco: última defesa (ex.: banco sem a trava acima)
+        db.rollback()
+        raise ApiError(409, "Já existe uma conta com este email.")
 
     _set_cookie(response, CUSTOMER_COOKIE, create_customer_token(customer.id, customer.name, customer.email), CUSTOMER_MAX_AGE)
     return {"ok": True}
