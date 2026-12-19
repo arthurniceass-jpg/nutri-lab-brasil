@@ -46,8 +46,19 @@ class SlidingWindow:
         bucket = self._bucket(key)
         db.execute(delete(RateHit).where(RateHit.bucket == bucket, RateHit.ts <= now - timedelta(seconds=self.window)))
         db.add(RateHit(bucket=bucket, ts=now))
-        if random.random() < 0.02:  # faxina ocasional: nada fica mais de 2 dias
-            db.execute(delete(RateHit).where(RateHit.ts <= now - timedelta(days=2)))
+        if random.random() < 0.02:  # faxina ocasional: nada fica mais de 31 dias (o maior limite é 30)
+            db.execute(delete(RateHit).where(RateHit.ts <= now - timedelta(days=31)))
+        db.commit()
+
+    def seen(self, db: Session, key: str) -> bool:
+        """Se a chave tem algum registro dentro da janela."""
+        since = utcnow() - timedelta(seconds=self.window)
+        return bool(db.scalar(select(func.count(RateHit.id)).where(RateHit.bucket == self._bucket(key), RateHit.ts > since)))
+
+    def mark(self, db: Session, key: str) -> None:
+        """Guarda um único registro recente para a chave (renova o prazo)."""
+        db.execute(delete(RateHit).where(RateHit.bucket == self._bucket(key)))
+        db.add(RateHit(bucket=self._bucket(key), ts=utcnow()))
         db.commit()
 
     def clear(self, db: Session, key: str) -> None:
@@ -88,8 +99,16 @@ owner_fail_by_account = SlidingWindow("owner_acc", limit=20, window_seconds=60 *
 customer_fail_by_ip_email = SlidingWindow("cust_pair", limit=3, window_seconds=15 * 60)
 customer_fail_by_ip = SlidingWindow("cust_ip", limit=30, window_seconds=15 * 60)
 customer_fail_by_account = SlidingWindow("cust_acc", limit=30, window_seconds=60 * 60)
+# IP + conta onde a pessoa já entrou com sucesso (30 dias). A trava da CONTA (owner_acc/cust_acc)
+# não vale para eles: um ataque de muitos IPs não tranca o dono fora do painel no aparelho dele.
+# O limite de 3 erros por IP + conta continua valendo também para esses IPs.
+owner_trusted = SlidingWindow("owner_ok", limit=1, window_seconds=30 * 24 * 60 * 60)
+customer_trusted = SlidingWindow("cust_ok", limit=1, window_seconds=30 * 24 * 60 * 60)
 # Quantidade de requisições (todas) em rotas que criam coisas.
+# Cadastro: só contas CRIADAS contam para o limite de 6 (erro de digitação não pune o cliente;
+# em 4G muita gente divide o mesmo IP). Tentativas no total têm um teto maior, contra robôs.
 register_by_ip = SlidingWindow("register", limit=6, window_seconds=60 * 60)
+register_attempts_by_ip = SlidingWindow("register_try", limit=30, window_seconds=60 * 60)
 shaker_create_by_ip = SlidingWindow("shaker_new", limit=30, window_seconds=60 * 60)
 shaker_read_by_ip = SlidingWindow("shaker_get", limit=240, window_seconds=60 * 60)
 

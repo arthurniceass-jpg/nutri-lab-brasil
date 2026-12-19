@@ -62,7 +62,10 @@ def owner_login(request: Request, response: Response, body: dict = Depends(json_
 
     ip, acct = rl.client_ip(request), email.lower()
     k_pair = f"{ip}|{acct}"
-    _guard(rl.first_block(db, (rl.owner_fail_by_ip_email, k_pair), (rl.owner_fail_by_ip, ip), (rl.owner_fail_by_account, acct)))
+    checks = [(rl.owner_fail_by_ip_email, k_pair), (rl.owner_fail_by_ip, ip)]
+    if not rl.owner_trusted.seen(db, k_pair):  # aparelho de confiança não sofre a trava da conta
+        checks.append((rl.owner_fail_by_account, acct))
+    _guard(rl.first_block(db, *checks))
 
     if not verify_owner(email, password):
         for window, key in ((rl.owner_fail_by_ip_email, k_pair), (rl.owner_fail_by_ip, ip), (rl.owner_fail_by_account, acct)):
@@ -72,6 +75,7 @@ def owner_login(request: Request, response: Response, body: dict = Depends(json_
         raise ApiError(401, "Credenciais invalidas.")
 
     rl.owner_fail_by_ip_email.clear(db, k_pair)
+    rl.owner_trusted.mark(db, k_pair)
     _set_cookie(response, OWNER_COOKIE, create_owner_token(email.strip().lower()), OWNER_MAX_AGE)
     return {"ok": True}
 
@@ -91,7 +95,10 @@ def customer_login(request: Request, response: Response, body: dict = Depends(js
 
     ip = rl.client_ip(request)
     k_pair = f"{ip}|{email}"
-    _guard(rl.first_block(db, (rl.customer_fail_by_ip_email, k_pair), (rl.customer_fail_by_ip, ip), (rl.customer_fail_by_account, email)))
+    checks = [(rl.customer_fail_by_ip_email, k_pair), (rl.customer_fail_by_ip, ip)]
+    if not rl.customer_trusted.seen(db, k_pair):  # aparelho de confiança não sofre a trava da conta
+        checks.append((rl.customer_fail_by_account, email))
+    _guard(rl.first_block(db, *checks))
 
     customer = db.scalar(select(Customer).where(Customer.email == email))
     # Mesmo tempo de resposta com e sem conta (verify_password usa um hash falso quando não há conta).
@@ -102,15 +109,24 @@ def customer_login(request: Request, response: Response, body: dict = Depends(js
         raise ApiError(401, "Email ou senha incorretos.")
 
     rl.customer_fail_by_ip_email.clear(db, k_pair)
+    rl.customer_trusted.mark(db, k_pair)
     _set_cookie(response, CUSTOMER_COOKIE, create_customer_token(customer.id, customer.name, customer.email), CUSTOMER_MAX_AGE)
     return {"ok": True}
+
+
+def _reject_duplicate(db: Session, email: str, cpf: str) -> None:
+    if db.scalar(select(Customer.id).where(Customer.email == email)):
+        raise ApiError(409, "Já existe uma conta com este email.")
+    # Uma conta por CPF
+    if db.scalar(select(Customer.id).where(Customer.cpf == cpf)):
+        raise ApiError(409, "Já existe uma conta com este CPF.")
 
 
 @router.post("/api/conta/registrar")
 def customer_register(request: Request, response: Response, b: dict = Depends(json_body), db: Session = Depends(get_db)):
     ip = rl.client_ip(request)
-    _guard(rl.register_by_ip.blocked(db, ip))
-    rl.register_by_ip.add(db, ip)  # conta toda tentativa: cadastro em massa é abuso
+    _guard(rl.first_block(db, (rl.register_by_ip, ip), (rl.register_attempts_by_ip, ip)))
+    rl.register_attempts_by_ip.add(db, ip)  # toda tentativa conta só para o teto anti-robô (30/h)
 
     name, email = text(b.get("name"), 80), text(b.get("email"), 254).lower()
     password = str(b.get("password") or "")
@@ -134,6 +150,7 @@ def customer_register(request: Request, response: Response, b: dict = Depends(js
     if not number:
         raise ApiError(400, "Informe o número.")
 
+    _reject_duplicate(db, email, cpf)  # checagem barata antes do bcrypt (tentativa repetida não pesa)
     password_hash = hash_password(password)  # antes da trava: o bcrypt é lento
 
     # Cadastros simultâneos com o mesmo CPF/email (clique duplo, robô) esperam a vez: a trava vale
@@ -143,11 +160,7 @@ def customer_register(request: Request, response: Response, b: dict = Depends(js
         for key in (f"cpf:{cpf}", f"email:{email}"):
             db.execute(sql_text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
 
-    if db.scalar(select(Customer.id).where(Customer.email == email)):
-        raise ApiError(409, "Já existe uma conta com este email.")
-    # Uma conta por CPF
-    if db.scalar(select(Customer.id).where(Customer.cpf == cpf)):
-        raise ApiError(409, "Já existe uma conta com este CPF.")
+    _reject_duplicate(db, email, cpf)  # de novo, agora com a trava
 
     now = utcnow()
     customer = Customer(
@@ -162,6 +175,7 @@ def customer_register(request: Request, response: Response, b: dict = Depends(js
     except IntegrityError:  # email único no banco: última defesa (ex.: banco sem a trava acima)
         db.rollback()
         raise ApiError(409, "Já existe uma conta com este email.")
+    rl.register_by_ip.add(db, ip)  # só conta criada entra no limite de 6 por hora
 
     _set_cookie(response, CUSTOMER_COOKIE, create_customer_token(customer.id, customer.name, customer.email), CUSTOMER_MAX_AGE)
     return {"ok": True}

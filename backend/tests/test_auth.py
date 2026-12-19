@@ -100,9 +100,25 @@ def test_one_account_per_cpf(client):
     assert r.status_code == 409 and r.json() == {"error": "Já existe uma conta com este CPF."}
 
 
-def test_register_is_rate_limited(client):
-    codes = [client.post("/api/conta/registrar", json={**CADASTRO, "cpf": "000"}).status_code for _ in range(8)]
-    assert codes[:6] == [400] * 6 and codes[6:] == [429, 429]
+def _cpf(seed: int) -> str:
+    d = [int(c) for c in f"{seed:09d}"]
+    for n in (9, 10):
+        d.append((sum(d[i] * (n + 1 - i) for i in range(n)) * 10 % 11) % 10)
+    return "".join(map(str, d))
+
+
+def test_register_typos_do_not_use_up_the_limit(client):
+    """Erro de digitação não conta para o limite de 6 contas; só o teto anti-robô (30 tentativas/h)."""
+    codes = [client.post("/api/conta/registrar", json={**CADASTRO, "cpf": "000"}).status_code for _ in range(31)]
+    assert codes[:30] == [400] * 30 and codes[30] == 429
+
+
+def test_register_limits_accounts_created_per_ip(client):
+    for i in range(6):
+        r = client.post("/api/conta/registrar", json={**CADASTRO, "email": f"c{i}@exemplo.com", "cpf": _cpf(100000001 + i)})
+        assert r.status_code == 200
+    r = client.post("/api/conta/registrar", json={**CADASTRO, "email": "c7@exemplo.com", "cpf": _cpf(100000099)})
+    assert r.status_code == 429
 
 
 def test_customer_login_does_not_reveal_whether_email_exists(client):
@@ -155,8 +171,29 @@ def test_account_limit_stops_attacker_who_rotates_real_ips(client, monkeypatch):
     try:
         codes = [client.post("/api/auth", json={**OWNER, "password": "chute"}, headers={"x-real-ip": f"10.1.0.{i}"}).status_code for i in range(22)]
         assert codes[:20] == [401] * 20 and codes[20:] == [429, 429]
-        # com a senha certa também fica bloqueado enquanto durar o ataque
+        # com a senha certa também fica bloqueado enquanto durar o ataque (IP desconhecido)
         assert client.post("/api/auth", json=OWNER, headers={"x-real-ip": "10.1.0.250"}).status_code == 429
+    finally:
+        monkeypatch.setenv("TRUST_PROXY", "false")
+        get_settings.cache_clear()
+
+
+def test_attack_from_many_ips_does_not_lock_owner_out_of_trusted_device(client, monkeypatch):
+    """O dono já entrou deste IP: o ataque de muitos IPs trava a conta para os outros, não para ele."""
+    from app.config import get_settings
+
+    monkeypatch.setenv("TRUST_PROXY", "true")
+    get_settings.cache_clear()
+    try:
+        home = {"x-real-ip": "10.9.9.9"}
+        assert client.post("/api/auth", json=OWNER, headers=home).status_code == 200
+        for i in range(22):
+            client.post("/api/auth", json={**OWNER, "password": "chute"}, headers={"x-real-ip": f"10.2.0.{i}"})
+        assert client.post("/api/auth", json=OWNER, headers={"x-real-ip": "10.2.0.250"}).status_code == 429  # desconhecido
+        assert client.post("/api/auth", json=OWNER, headers=home).status_code == 200  # aparelho de confiança
+        # no aparelho de confiança, 3 erros ainda bloqueiam
+        codes = [client.post("/api/auth", json={**OWNER, "password": "chute"}, headers=home).status_code for _ in range(3)]
+        assert codes == [401, 401, 429]
     finally:
         monkeypatch.setenv("TRUST_PROXY", "false")
         get_settings.cache_clear()
